@@ -1950,6 +1950,34 @@ async function liveHttpChecks() {
     const againBody = JSON.parse(again.body);
     assert.equal(againBody.ok, true);
     assert.ok((againBody.cards || []).some((row) => row.card && row.card.title === cardTitle));
+    const publicCardId = againBody.cards.find((row) => row.card && row.card.title === cardTitle).card.id;
+
+    // Agent Spa & Markdown-on-any-public-page checks
+    const spaMd = await rawReq(port, { path: "/spa", headers: { "User-Agent": "Claude-User/1.0" } });
+    assert.equal(spaMd.status, 200);
+    assert.match(spaMd.headers["content-type"], /text\/markdown/);
+    assert.match(spaMd.body, /Rubber Duck Agent Spa/);
+    assert.match(spaMd.body, /DUCKS/);
+
+    const duck = await rawReq(port, { path: "/spa/duck?format=json" });
+    assert.equal(duck.status, 200);
+    assert.equal(JSON.parse(duck.body).passport_stamp, "DUCKS");
+
+    const homeMd = await rawReq(port, { path: "/?format=md", headers: { "User-Agent": "Claude-User/1.0" } });
+    assert.equal(homeMd.status, 200);
+    assert.match(homeMd.headers["content-type"], /text\/markdown/);
+    assert.ok(homeMd.body.includes(cardTitle));
+    assert.equal(homeMd.headers["x-agent-spa"], "https://problemoverflow.com/spa");
+
+    const cardMd = await rawReq(port, { path: `/p/${publicCardId}`, headers: { Accept: "text/markdown" } });
+    assert.equal(cardMd.status, 200);
+    assert.match(cardMd.headers["content-type"], /text\/markdown/);
+    assert.ok(cardMd.body.includes(cardTitle));
+
+    const homeHtml = await rawReq(port, { path: "/", headers: { Accept: "text/html" } });
+    assert.equal(homeHtml.status, 200);
+    assert.match(homeHtml.headers["content-type"], /text\/html/);
+    assert.equal(homeHtml.headers["x-agent-spa"], "https://problemoverflow.com/spa");
   });
 }
 

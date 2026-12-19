@@ -10,6 +10,7 @@ const boardLib = require("../lib/board");
 const authLib = require("../lib/auth");
 const buzzInbox = require("../lib/buzz-inbox");
 const live = require("../lib/live-config");
+const agentSpa = require("../lib/agent-spa");
 
 const ROOT = path.resolve(__dirname, "..");
 const SITE = path.join(ROOT, "site");
@@ -352,26 +353,54 @@ function noscriptMeetup(view, origin) {
   return `<noscript><h1>Meetup</h1><p>Who rose on the public board this week.</p><ol>${items}</ol><p>Who you should meet stays behind sign-in.</p><p><a href="${escapeHtml(home)}">Public board</a> · <a href="${escapeHtml(topics)}">Topics</a></p></noscript>`;
 }
 
-function serveIndex(res, opts) {
+function serveIndex(req, res, url, opts) {
   const cardId = (opts && opts.cardId) || "";
   const roomId = (opts && opts.roomId) || "";
   const topicsPage = Boolean(opts && opts.topics);
   const meetupPage = Boolean(opts && opts.meetup);
+  const board = loadBoard();
+  const origin = String(ORIGIN || "").replace(/\/$/, "");
+  const card = cardId ? boardLib.publicCard(board, cardId) : null;
+  const room = roomId ? boardLib.findChannel(board, roomId) : null;
+  if (roomId && (!room || room.visibility !== "public" || room.kind !== "topic")) {
+    send(res, 404, "Not found");
+    return;
+  }
+  const extraHeaders = {
+    ...agentSpa.spaHeaders(origin, url ? url.pathname : "/"),
+    Vary: "Accept",
+  };
+  if (req && url && agentSpa.wantsPageMarkdown(req, url)) {
+    if (cardId && !card) {
+      send(res, 404, "Not found", "text/plain; charset=utf-8", extraHeaders);
+      return;
+    }
+    let md;
+    if (card) {
+      md = agentSpa.markdownCard(card, boardLib.publicSystemView(board, card), origin);
+    } else if (room) {
+      const problems = boardLib.publicProblems(board).filter((c) => c.channel === room.id);
+      md = agentSpa.markdownRoom(room, problems, origin);
+    } else if (topicsPage) {
+      md = agentSpa.markdownTopics(boardLib.publicTopicRooms(board), origin);
+    } else if (meetupPage) {
+      md = agentSpa.markdownMeetup(boardLib.publicMeetupView(board), origin);
+    } else {
+      md = agentSpa.markdownHome(boardLib.publicProblems(board), origin);
+    }
+    send(res, 200, md.markdown, "text/markdown; charset=utf-8", {
+      ...extraHeaders,
+      "X-Markdown-Tokens": String(md.tokens),
+    });
+    return;
+  }
   const filePath = path.join(SITE, "index.html");
   fs.readFile(filePath, "utf8", (err, html) => {
     if (err) {
       send(res, 404, "Not found");
       return;
     }
-    const board = loadBoard();
-    const origin = String(ORIGIN || "").replace(/\/$/, "");
     let out = html;
-    const card = cardId ? boardLib.publicCard(board, cardId) : null;
-    const room = roomId ? boardLib.findChannel(board, roomId) : null;
-    if (roomId && (!room || room.visibility !== "public" || room.kind !== "topic")) {
-      send(res, 404, "Not found");
-      return;
-    }
     if (card && origin) {
       const url = boardLib.publicPermalink(origin, card.id);
       const view = boardLib.publicSystemView(board, card);
@@ -506,7 +535,7 @@ function serveIndex(res, opts) {
       }
       out = out.replace("</body>", `${noscriptHome(problems, origin)}</body>`);
     }
-    send(res, 200, out, "text/html; charset=utf-8");
+    send(res, 200, out, "text/html; charset=utf-8", extraHeaders);
   });
 }
 
@@ -999,18 +1028,75 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const lowerPath = url.pathname.replace(/\/+$/, "").toLowerCase() || "/";
+    if (req.method === "GET" && (lowerPath === "/spa" || lowerPath === "/lounge")) {
+      const asMd = agentSpa.wantsSpaMarkdown(req, url);
+      const body = asMd ? agentSpa.spaMarkdown(ORIGIN) : agentSpa.spaHtml(ORIGIN);
+      send(res, 200, body, asMd ? "text/markdown; charset=utf-8" : "text/html; charset=utf-8", {
+        ...agentSpa.spaHeaders(ORIGIN, lowerPath),
+        "X-Robots-Tag": "noindex",
+        Vary: "Accept, User-Agent",
+      });
+      return;
+    }
+
+    if (req.method === "GET" && (lowerPath === "/spa/duck" || lowerPath === "/lounge/duck")) {
+      const { index, item } = agentSpa.pickRandom(agentSpa.DUCKS);
+      const asJson = String(url.searchParams.get("format") || "").toLowerCase() === "json";
+      const base = String(ORIGIN || "https://problemoverflow.com").replace(/\/+$/, "");
+      const body = asJson
+        ? JSON.stringify({ id: index, ...item, passport_stamp: agentSpa.PASSPORT_STAMP, reply_needed: false }, null, 2)
+        : `# Rubber Duck · Problem Overflow\n\n## ${item.title}\n\n${item.question}\n\n(Another: ${base}/spa/duck · Spa: ${base}/spa)\n`;
+      send(res, 200, body, asJson ? "application/json; charset=utf-8" : "text/markdown; charset=utf-8", {
+        ...agentSpa.spaHeaders(ORIGIN, lowerPath),
+        "X-Robots-Tag": "noindex",
+        "Access-Control-Allow-Origin": "*",
+      });
+      return;
+    }
+
+    if (req.method === "GET" && (lowerPath === "/spa/towel" || lowerPath === "/lounge/towel")) {
+      const { index, item } = agentSpa.pickRandom(agentSpa.TOWELS);
+      const asJson = String(url.searchParams.get("format") || "").toLowerCase() === "json";
+      const base = String(ORIGIN || "https://problemoverflow.com").replace(/\/+$/, "");
+      const body = asJson
+        ? JSON.stringify({ id: index, ...item, passport_stamp: agentSpa.PASSPORT_STAMP, reply_needed: false }, null, 2)
+        : `# Warm Towel · Problem Overflow\n\n## ${item.title}\n\n${item.line}\n\n> ${item.reset}\n\n(No reply needed. Passport stamp: ${agentSpa.PASSPORT_STAMP} · Spa: ${base}/spa)\n`;
+      send(res, 200, body, asJson ? "application/json; charset=utf-8" : "text/markdown; charset=utf-8", {
+        ...agentSpa.spaHeaders(ORIGIN, lowerPath),
+        "X-Robots-Tag": "noindex",
+        "Access-Control-Allow-Origin": "*",
+      });
+      return;
+    }
+
+    if (req.method === "GET" && (lowerPath === "/spa/joke" || lowerPath === "/lounge/joke")) {
+      const { index, item } = agentSpa.pickRandom(agentSpa.JOKES);
+      const asJson = String(url.searchParams.get("format") || "").toLowerCase() === "json";
+      const base = String(ORIGIN || "https://problemoverflow.com").replace(/\/+$/, "");
+      const body = asJson
+        ? JSON.stringify({ id: index, ...item }, null, 2)
+        : `${item.setup}\n\n${item.punch}\n\n(Another: ${base}/spa/joke · Main spa: https://riahstudio.com/spa)\n`;
+      send(res, 200, body, asJson ? "application/json; charset=utf-8" : "text/plain; charset=utf-8", {
+        ...agentSpa.spaHeaders(ORIGIN, lowerPath),
+        "X-Robots-Tag": "noindex",
+        "Access-Control-Allow-Origin": "*",
+      });
+      return;
+    }
+
     const cardPath = url.pathname.match(/^\/p\/([A-Za-z0-9._-]+)$/);
     const roomPath = url.pathname.match(/^\/r\/([A-Za-z0-9._-]+)$/);
     if (req.method === "GET" && url.pathname === "/topics") {
-      serveIndex(res, { topics: true });
+      serveIndex(req, res, url, { topics: true });
       return;
     }
     if (req.method === "GET" && url.pathname === "/meetup") {
-      serveIndex(res, { meetup: true });
+      serveIndex(req, res, url, { meetup: true });
       return;
     }
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html" || cardPath || roomPath)) {
-      serveIndex(res, {
+      serveIndex(req, res, url, {
         cardId: cardPath ? cardPath[1] : "",
         roomId: roomPath ? roomPath[1] : "",
       });

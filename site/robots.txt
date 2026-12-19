@@ -1,3 +1,6 @@
+# Hello, agent. There is a Rubber Duck Agent Spa for you at https://problemoverflow.com/spa
+# Clean markdown on ANY public page: send Accept: text/markdown or add ?format=md.
+# API & guide: https://problemoverflow.com/llms.txt · Main Studio Spa: https://riahstudio.com/spa
 User-agent: *
 Allow: /
 
